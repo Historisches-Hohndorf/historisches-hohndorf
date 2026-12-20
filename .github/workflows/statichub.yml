@@ -1,0 +1,89 @@
+# Baut die Hugo-Seite und veröffentlicht sie über StaticHub.
+# Doku: https://swarnat.github.io/statichub2/ci/
+name: Deploy to StaticHub
+
+on:
+  # Ein gemergter Pull Request in "release" erzeugt einen Push auf "release".
+  push:
+    branches:
+      - release
+
+  # Manueller Start über den Actions-Tab
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: statichub-production
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  HUGO_VERSION: 0.144.2
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Install Go (for Hugo modules)
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Install Hugo extended
+        run: |
+          wget -q -O "${RUNNER_TEMP}/hugo.deb" \
+            "https://github.com/gohugoio/hugo/releases/download/v${HUGO_VERSION}/hugo_extended_${HUGO_VERSION}_linux-amd64.deb"
+          sudo dpkg -i "${RUNNER_TEMP}/hugo.deb"
+          hugo version
+
+      - name: Build
+        env:
+          HUGO_ENVIRONMENT: production
+          HUGO_ENV: production
+        run: hugo --gc --minify --destination public
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: website
+          path: public/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    # Environment unter Settings → Environments anlegen und auf "release" beschränken;
+    # dort das Secret STATICHUB_TOKEN hinterlegen.
+    environment: deployment
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: website
+          path: webroot/
+
+      - name: Deploy to StaticHub
+        env:
+          STATICHUB_TOKEN: ${{ secrets.STATICHUB_TOKEN }}
+          DEPLOY_COMMIT: ${{ github.sha }}
+          DEPLOY_RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          docker run --rm \
+            -e STATICHUB_URL=https://api.statichub.de \
+            -e STATICHUB_TOKEN \
+            -e DEPLOY_COMMIT \
+            -e DEPLOY_RUN \
+            -v "$PWD/webroot:/work/dist:ro" \
+            swarnat/statichub:deploy-1
